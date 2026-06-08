@@ -1,0 +1,257 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// -----------------------------------------------------------------------------
+// ENUMS (For Data Integrity)
+// -----------------------------------------------------------------------------
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  LOCKED
+}
+
+enum EmployeeStatus {
+  ACTIVE
+  PROBATION
+  SUSPENDED
+  RESIGNED
+  TERMINATED
+  RETIRED
+}
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+  WHATSAPP
+  ALL
+}
+
+enum RequestStatus {
+  DRAFT
+  PENDING_MANAGER
+  PENDING_HR
+  PENDING_FINANCE
+  PENDING_COO
+  APPROVED
+  REJECTED
+  CANCELLED
+  PAID
+  IMPLEMENTED
+}
+
+// -----------------------------------------------------------------------------
+// CORE SYSTEM MODELS
+// -----------------------------------------------------------------------------
+
+model Role {
+  id          String   @id @default(uuid())
+  name        String   @unique // Admin, COO, HR, Manager, Finance, Employee
+  permissions Json     // Stored as JSON array/object of granted permissions
+  users       User[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model User {
+  id               String              @id @default(uuid())
+  email            String?             @unique
+  phone            String?             @unique
+  passwordHash     String
+  roleId           String
+  role             Role                @relation(fields: [roleId], references: [id])
+  twoFactorEnabled Boolean             @default(false)
+  failedAttempts   Int                 @default(0)
+  lockedUntil      DateTime?
+  status           UserStatus          @default(ACTIVE)
+  prefNotification NotificationChannel @default(EMAIL)
+  
+  employeeProfile  Employee?
+  auditLogs        AuditLog[]
+  notifications    Notification[]
+
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+// -----------------------------------------------------------------------------
+// HR & STAFF MODELS
+// -----------------------------------------------------------------------------
+
+model Employee {
+  id             String         @id @default(uuid())
+  userId         String         @unique
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  employeeNumber String         @unique
+  firstName      String
+  lastName       String
+  gender         String
+  dob            DateTime
+  department     String
+  unit           String
+  position       String
+  gradeLevel     String
+  
+  // Self-relation for Manager hierarchy
+  managerId      String?
+  manager        Employee?      @relation("ManagerToEmployee", fields: [managerId], references: [id])
+  subordinates   Employee[]     @relation("ManagerToEmployee")
+
+  hireDate       DateTime
+  status         EmployeeStatus @default(ACTIVE)
+  photoUrl       String?
+
+  // Relations to Operations
+  attendances    Attendance[]
+  leaveRequests  LeaveRequest[]
+  leaveBalances  LeaveBalance[]
+  expenses       Expense[]
+  payrolls       Payroll[]
+  
+  // Sanctions mapping
+  sanctionsReceived Sanction[]  @relation("SanctionedEmployee")
+  sanctionsGiven    Sanction[]  @relation("SanctioningManager")
+
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+// -----------------------------------------------------------------------------
+// OPERATIONS MODULES
+// -----------------------------------------------------------------------------
+
+model Attendance {
+  id           String   @id @default(uuid())
+  employeeId   String
+  employee     Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  date         DateTime @db.Date
+  clockIn      DateTime
+  clockOut     DateTime?
+  gpsLocation  String?  // Optional format: "latitude,longitude"
+  hoursWorked  Float?
+  status       String   // Present, Late, Absent, Leave, Weekend
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([employeeId, date]) // Ensures one attendance record per employee per day
+}
+
+model LeaveRequest {
+  id            String        @id @default(uuid())
+  employeeId    String
+  employee      Employee      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  type          String        // Annual, Sick, Maternity, etc.
+  startDate     DateTime      @db.Date
+  endDate       DateTime      @db.Date
+  days          Int
+  reason        String        @db.Text
+  attachmentUrl String?
+  status        RequestStatus @default(DRAFT)
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model LeaveBalance {
+  id            String   @id @default(uuid())
+  employeeId    String
+  employee      Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  leaveType     String
+  allocatedDays Int
+  usedDays      Int      @default(0)
+  year          Int
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([employeeId, leaveType, year])
+}
+
+model Expense {
+  id            String        @id @default(uuid())
+  employeeId    String
+  employee      Employee      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  type          String        // Transport, Fuel, Travel, etc.
+  amount        Float
+  date          DateTime      @db.Date
+  description   String        @db.Text
+  receiptUrl    String?
+  status        RequestStatus @default(DRAFT)
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model Payroll {
+  id            String   @id @default(uuid())
+  employeeId    String
+  employee      Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  periodMonth   Int      // 1-12
+  periodYear    Int
+  basicSalary   Float
+  allowances    Json     // Array or Object mapping allowance types to amounts
+  deductions    Json     // Array or Object mapping deduction types to amounts
+  netPay        Float
+  status        RequestStatus @default(DRAFT)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([employeeId, periodMonth, periodYear])
+}
+
+model Sanction {
+  id            String        @id @default(uuid())
+  employeeId    String
+  employee      Employee      @relation("SanctionedEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+  managerId     String
+  manager       Employee      @relation("SanctioningManager", fields: [managerId], references: [id])
+  type          String        // Verbal Warning, Written Warning, Query, etc.
+  description   String        @db.Text
+  docUrl        String?
+  status        RequestStatus @default(PENDING_HR)
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+// -----------------------------------------------------------------------------
+// SYSTEM LOGS & NOTIFICATIONS
+// -----------------------------------------------------------------------------
+
+model Notification {
+  id        String              @id @default(uuid())
+  userId    String
+  user      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel   NotificationChannel
+  subject   String
+  message   String              @db.Text
+  status    String              @default("PENDING") // PENDING, SENT, FAILED
+  errorLog  String?             @db.Text
+  
+  createdAt DateTime @default(now())
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?  // Nullable in case of system-generated events
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action     String   // e.g., "UPDATE", "CREATE", "DELETE", "LOGIN"
+  entityType String   // e.g., "LeaveRequest", "Employee"
+  entityId   String?
+  oldValue   Json?
+  newValue   Json?
+  ipAddress  String?
+  
+  timestamp  DateTime @default(now())
+}
